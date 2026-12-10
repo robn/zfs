@@ -97,6 +97,33 @@ static enum xattr_permission zpl_xattr_permission(xattr_filldir_t *,
 
 static int zfs_xattr_compat = 0;
 
+static int
+zpl_xattr_virtual_id(struct inode *ip, void *value, size_t size)
+{
+	return (snprintf(value, size, "%llu", (u_longlong_t)ITOZ(ip)->z_id));
+}
+
+typedef struct xattr_virtual {
+	const char *name;
+	int (*func)(struct inode *ip, void *value, size_t size);
+} xattr_virtual_t;
+
+static const xattr_virtual_t xattr_virtual[] = {
+	{ "openzfs.file.id", zpl_xattr_virtual_id },
+};
+
+static int
+zpl_xattr_get_virtual(struct inode *ip,
+    const char *name, void *value, size_t size)
+{
+	for (uint_t i = 0; i < ARRAY_SIZE(xattr_virtual); i++) {
+		const xattr_virtual_t *xv = &xattr_virtual[i];
+		if (strcmp(xv->name, name) == 0)
+			return (xv->func(ip, value, size));
+	}
+	return (-ENODATA);
+}
+
 /*
  * Determine is a given xattr name should be visible and if so copy it
  * in to the provided buffer (xf->buf).
@@ -230,6 +257,18 @@ zpl_xattr_list_sa(xattr_filldir_t *xf)
 	return (0);
 }
 
+static int
+zpl_xattr_list_virtual(xattr_filldir_t *xf)
+{
+	for (uint_t i = 0; i < ARRAY_SIZE(xattr_virtual); i++) {
+		const xattr_virtual_t *xv = &xattr_virtual[i];
+		int error = zpl_xattr_filldir(xf, xv->name, strlen(xv->name));
+		if (error)
+		    return (error);
+	}
+	return (0);
+}
+
 ssize_t
 zpl_xattr_list(struct dentry *dentry, char *buffer, size_t buffer_size)
 {
@@ -253,6 +292,10 @@ zpl_xattr_list(struct dentry *dentry, char *buffer, size_t buffer_size)
 	}
 
 	error = zpl_xattr_list_dir(&xf, cr);
+	if (error)
+		goto out;
+
+	error = zpl_xattr_list_virtual(&xf);
 	if (error)
 		goto out;
 
@@ -861,14 +904,14 @@ __zpl_xattr_trusted_get(struct inode *ip, const char *name,
 	if (!capable(CAP_SYS_ADMIN))
 		return (-EACCES);
 
-	/* reserve attrs under trusted.openzfs.* */
-	if (strncmp(name, ZFS_XA_NS_LINUX_OPENZFS_PREFIX,
-	    ZFS_XA_NS_LINUX_OPENZFS_PREFIX_LEN) == 0)
-		return (-ENODATA);
-
 	zpl_xattr_join_name(xattr_name, sizeof (xattr_name),
 	    XATTR_TRUSTED_PREFIX, XATTR_TRUSTED_PREFIX_LEN,
 	    name, strlen(name));
+
+	/* virtual attrs under trusted.openzfs. */
+	if (strncmp(name, ZFS_XA_NS_LINUX_OPENZFS_PREFIX,
+	    ZFS_XA_NS_LINUX_OPENZFS_PREFIX_LEN) == 0)
+		return (zpl_xattr_get_virtual(ip, xattr_name, value, size));
 
 	return (zpl_xattr_get(ip, xattr_name, value, size));
 }
@@ -885,7 +928,7 @@ __zpl_xattr_trusted_set(const zidmap_t *idmap,
 	if (!capable(CAP_SYS_ADMIN))
 		return (-EACCES);
 
-	/* reject modification under trusted.openzfs.* */
+	/* virtual attrs under trusted.openzfs. can never be set */
 	if (strncmp(name, ZFS_XA_NS_LINUX_OPENZFS_PREFIX,
 	    ZFS_XA_NS_LINUX_OPENZFS_PREFIX_LEN) == 0)
 		return (-EINVAL);
@@ -1384,7 +1427,13 @@ static int
 __zpl_xattr_openzfs_get(struct inode *ip, const char *name,
     void *value, size_t size)
 {
-	return (-ENODATA);
+	char xattr_name[XATTR_NAME_MAX + 1];
+
+	zpl_xattr_join_name(xattr_name, sizeof (xattr_name),
+	    ZFS_XA_NS_LINUX_OPENZFS_PREFIX, ZFS_XA_NS_LINUX_OPENZFS_PREFIX_LEN,
+	    name, strlen(name));
+
+	return (zpl_xattr_get_virtual(ip, xattr_name, value, size));
 }
 ZPL_XATTR_GET_WRAPPER(zpl_xattr_openzfs_get);
 
@@ -1393,6 +1442,7 @@ __zpl_xattr_openzfs_set(const zidmap_t *idmap,
     struct inode *ip, const char *name,
     const void *value, size_t size, int flags)
 {
+	/* virtual attrs can never be set */
 	return (-EINVAL);
 }
 ZPL_XATTR_SET_WRAPPER(zpl_xattr_openzfs_set);
