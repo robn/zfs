@@ -47,6 +47,28 @@ for x in sa dir; do
 
 		# and visibily so
 		log_mustnot xattrutil -p $ns get $testfile absolutely_not
+
+		# for any virtual attributes in these namespaces, make sure
+		# they can't be modified or otherwise damaged
+		log_must eval "xattrutil -p $ns list $testfile > $listfile"
+		cat $listfile | while read attr ; do
+			# should be readable
+			log_must xattrutil -p $ns get $testfile $attr
+
+			# can't be removed
+			log_mustnot xattrutil -p $ns remove $testfile $attr
+
+			# and can't be overwritten
+			log_mustnot xattrutil -p $ns set $testfile $attr=anyvalue
+
+			# make sure its still readable and doesn't have the
+			# value we tried to set. note that we can't just compare
+			# it to the original value, because it's a
+			# virtual/computed value, and may have changed anyway
+			log_must eval "xattrutil -p $ns get $testfile $attr > $valuefile"
+			typeset value=$(cat $valuefile)
+			log_mustnot test "$value" = "anyvalue"
+		done
 	done
 
 	log_must rm $testfile
