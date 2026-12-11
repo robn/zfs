@@ -103,6 +103,40 @@ zpl_xattr_virtual_id(struct inode *ip, void *value, size_t size)
 	return (snprintf(value, size, "%llu", (u_longlong_t)ITOZ(ip)->z_id));
 }
 
+static int
+zpl_xattr_virtual_block_size(struct inode *ip, void *value, size_t size)
+{
+	return (snprintf(value, size, "%llu", (u_longlong_t)ITOZ(ip)->z_blksz));
+}
+
+static int
+zpl_xattr_virtual_parent(struct inode *ip, void *value, size_t size)
+{
+	znode_t *zp = ITOZ(ip);
+	zfsvfs_t *zfsvfs = ITOZSB(ip);
+	int ret;
+
+	if ((ret = -zfs_enter_verify_zp(zfsvfs, zp, FTAG)) != 0)
+		return (ret);
+
+	uint64_t parent;
+	ret = -sa_lookup(zp->z_sa_hdl, SA_ZPL_PARENT(zfsvfs),
+	    &parent, sizeof (parent));
+
+	zfs_exit(zfsvfs, FTAG);
+
+	if (ret == 0)
+		ret = snprintf(value, size, "%llu", (u_longlong_t)parent);
+
+	return (ret);
+}
+
+static int
+zpl_xattr_virtual_secret(struct inode *ip, void *value, size_t size)
+{
+	return (snprintf(value, size, "%llu", (u_longlong_t)4));
+}
+
 typedef struct xattr_virtual {
 	const char *name;
 	int (*func)(struct inode *ip, void *value, size_t size);
@@ -110,6 +144,10 @@ typedef struct xattr_virtual {
 
 static const xattr_virtual_t xattr_virtual[] = {
 	{ "openzfs.file.id", zpl_xattr_virtual_id },
+	{ "openzfs.file.block_size", zpl_xattr_virtual_block_size },
+	{ "openzfs.file.parent", zpl_xattr_virtual_parent },
+
+	{ "trusted.openzfs.file.secret", zpl_xattr_virtual_secret },
 };
 
 static int
